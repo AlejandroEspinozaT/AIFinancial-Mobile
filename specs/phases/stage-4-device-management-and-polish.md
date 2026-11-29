@@ -55,6 +55,43 @@ device needs, and tighten the UX of the core flows built in Stages 1–3.
       every instrumented test in this repo) and is **explicitly left
       pending**, not attempted or claimed here.
 
+## Bug found by device-testing: revocation never actually triggered this path
+
+A full on-device run (pair → use the app → revoke the device from the web
+app → make another authenticated call) found that the "Handle
+server-initiated revocation gracefully" item above, while correctly built
+against `SessionExpiryNotifier`, **never actually fired** on a real
+revocation. Root cause: `AIFinancial`'s `DeviceNotRevokedAuthorizationHandler`
+rejects a revoked device-scoped token with HTTP `403` (an authorization-
+policy failure, ASP.NET Core convention), not `401`. `TokenAuthenticator` —
+the only thing that called `sessionExpiryNotifier.notifyExpired()` — is an
+OkHttp `Authenticator`, which OkHttp only ever invokes on a real `401`. The
+revoked-device call simply failed with no visible explanation, and the app
+never routed back to `PairingUiState.Error("This device was removed from
+your account")` the way this stage's own checklist above describes.
+
+- [x] **Fix**: new `DeviceRevocationInterceptor` (an OkHttp application
+      `Interceptor`, not an `Authenticator`, since it has to see a `403`
+      that `Authenticator` structurally cannot) added to the main
+      `OkHttpClient` in `NetworkModule` alongside `TokenAuthenticator`. Any
+      `403` on an authenticated call clears tokens and calls
+      `sessionExpiryNotifier.notifyExpired()` — same as `TokenAuthenticator`'s
+      own refresh-rejected branch. Safe to treat any `403` this app sees as
+      a revoked device: device-scoped tokens are the only kind this app
+      ever holds, and there's no other authorization check in this app's
+      own call surface that could produce an unrelated `403`.
+- [x] **Tests**: `DeviceRevocationInterceptorTest` (3 cases: `403` clears
+      tokens and notifies, `200` leaves them untouched, `401` is left alone
+      for `TokenAuthenticator` to handle) — same mocked-`Interceptor.Chain`
+      style as `TokenAuthenticatorTest`'s mocked-`Authenticator` calls. Full
+      module test suite re-run clean after this change
+      (`./gradlew testDebugUnitTest`, 45/45 passing) and `assembleDebug`
+      still succeeds.
+
+This fix could not be pushed from the session that found and wrote it — see
+this repo's own access-scope note for that session — so it exists only as a
+local diff pending someone with push access applying it.
+
 **Deliverable:** the app feels finished for its defined scope — not just
 functionally complete, but with every error path accounted for rather than
 left as a TODO.

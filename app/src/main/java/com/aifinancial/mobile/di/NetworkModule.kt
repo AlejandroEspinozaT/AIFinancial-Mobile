@@ -1,6 +1,7 @@
 package com.aifinancial.mobile.di
 
 import com.aifinancial.mobile.BuildConfig
+import com.aifinancial.mobile.auth.DeviceRevocationInterceptor
 import com.aifinancial.mobile.auth.TokenAuthenticator
 import com.aifinancial.mobile.data.remote.AuthApi
 import com.aifinancial.mobile.data.remote.BudgetsApi
@@ -52,7 +53,11 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(authInterceptor: Interceptor, tokenAuthenticator: TokenAuthenticator): OkHttpClient {
+    fun provideOkHttpClient(
+        authInterceptor: Interceptor,
+        tokenAuthenticator: TokenAuthenticator,
+        deviceRevocationInterceptor: DeviceRevocationInterceptor,
+    ): OkHttpClient {
         val loggingInterceptor = HttpLoggingInterceptor().apply {
             // BODY logging is deliberately never enabled even in debug: a
             // pairing code or token must never appear in a log line (same
@@ -62,6 +67,9 @@ object NetworkModule {
         }
         return OkHttpClient.Builder()
             .addInterceptor(authInterceptor)
+            // Catches a revoked device's 403 that TokenAuthenticator (401-only)
+            // never sees — see DeviceRevocationInterceptor's KDoc.
+            .addInterceptor(deviceRevocationInterceptor)
             .addInterceptor(loggingInterceptor)
             .authenticator(tokenAuthenticator)
             .build()

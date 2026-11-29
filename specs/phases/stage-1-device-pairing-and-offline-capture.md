@@ -62,6 +62,43 @@ half of the mechanism in isolation.
       level instrumented tests for `:app` are still not written; nothing
       found so far has needed them to be caught.
 
+## Bug found by a later, separate device-testing pass: capture crashed the camera app
+
+A full manual end-to-end pass against a real `AIFinancial` backend (not the
+`offline-review` checklist above, a separate later verification) found
+tapping "Take photo" reliably crashed the camera app on the test device/
+emulator. Root cause: `AndroidManifest.xml` declares
+`android.permission.CAMERA` (needed so the implicit
+`ACTION_IMAGE_CAPTURE` intent behind `TakePicture()` can resolve a camera
+app on some OEM builds), which makes it a runtime-dangerous permission on
+API 23+ — but `CaptureScreen`'s "Take photo" button launched
+`captureLauncher` directly, with no runtime permission request ever made.
+The permission sat in the manifest, declared but never granted, and the
+resolved camera app crashed instead of the normal grant dialog appearing.
+
+- [x] **Fix**: `CaptureScreen` now checks
+      `ContextCompat.checkSelfPermission(... CAMERA ...)` before launching
+      `captureLauncher`; if not granted, it requests it via a second
+      `rememberLauncherForActivityResult(ActivityResultContracts.
+      RequestPermission())` and only launches the capture intent once that
+      request's callback reports `granted`. The in-flight capture `Uri` is
+      kept in `rememberSaveable`, not plain `remember` — the permission
+      dialog, like the camera app itself, can cause this app's process to
+      die while it's in the background, same reasoning as this stage's own
+      `SavedStateHandle` fix above for the capture path itself. A denial
+      shows an explicit "Camera access is needed..." message instead of the
+      button silently doing nothing.
+- [x] Verified by re-running `./gradlew assembleDebug` (compiles clean) and
+      `./gradlew testDebugUnitTest` (45/45 passing) after the change — this
+      is a Compose UI change with no unit-testable branch of its own, so no
+      new test was added for it; a real on-device re-run of the capture flow
+      is still needed to confirm the grant-dialog path itself, not just that
+      it compiles.
+
+This fix could not be pushed from the session that found and wrote it — see
+this repo's own access-scope note for that session — so it exists only as a
+local diff pending someone with push access applying it.
+
 **Deliverable:** pairing works end-to-end against the real backend, and a
 user can capture multiple documents back-to-back with the device in
 airplane mode, see them all listed as `QUEUED`, kill and relaunch the app,
@@ -74,4 +111,6 @@ emulator (not this sandbox, which still cannot run `:app` at all — see
 `CLAUDE.md`) and found and fixed three real bugs: process-death data loss
 (PR #4), cleartext HTTP blocked by default (PR #2), and QR-scan automation
 being impractical on an emulator (PR #3, debug-only workaround). All three
-PRs are merged into `main`. Stage 2 (background sync) can build on this.
+PRs are merged into `main`. Stage 2 (background sync) can build on this. A
+later, separate device-testing pass found and fixed a fourth real bug (the
+camera-permission crash above), not yet merged — see that section for status.
