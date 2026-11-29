@@ -1,5 +1,8 @@
 package com.aifinancial.mobile.ui.capture
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +19,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aifinancial.mobile.core.queue.PendingDocument
@@ -33,6 +40,47 @@ fun CaptureScreen(viewModel: CaptureViewModel = hiltViewModel()) {
         viewModel.onCaptureResult(success)
     }
 
+    // The manifest declares android.permission.CAMERA (needed so the implicit
+    // ACTION_IMAGE_CAPTURE intent can actually resolve a camera app on some
+    // OEM builds), which makes it a runtime-dangerous permission on API 23+.
+    // Launching captureLauncher without ever requesting it crashed the
+    // camera app on device-testing instead of showing the normal grant
+    // dialog. pendingCaptureUri survives process death the same way
+    // CaptureViewModel.onCaptureStarted's path does, since the permission
+    // dialog -- like the camera app itself -- can cause this app to be
+    // killed while it's in the background.
+    var pendingCaptureUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var cameraPermissionDenied by rememberSaveable { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val uri = pendingCaptureUri
+        if (granted && uri != null) {
+            cameraPermissionDenied = false
+            captureLauncher.launch(uri)
+        } else {
+            cameraPermissionDenied = true
+            pendingCaptureUri = null
+        }
+    }
+
+    fun startCapture() {
+        val file = CaptureFileFactory.createCaptureFile(context)
+        val uri = CaptureFileFactory.uriFor(context, file)
+        viewModel.onCaptureStarted(file.absolutePath)
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            cameraPermissionDenied = false
+            captureLauncher.launch(uri)
+        } else {
+            pendingCaptureUri = uri
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text("Capture a document", style = MaterialTheme.typography.titleMedium)
         Text(
@@ -43,14 +91,18 @@ fun CaptureScreen(viewModel: CaptureViewModel = hiltViewModel()) {
 
         Button(
             modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                val file = CaptureFileFactory.createCaptureFile(context)
-                val uri = CaptureFileFactory.uriFor(context, file)
-                viewModel.onCaptureStarted(file.absolutePath)
-                captureLauncher.launch(uri)
-            },
+            onClick = ::startCapture,
         ) {
             Text("Take photo")
+        }
+
+        if (cameraPermissionDenied) {
+            Text(
+                "Camera access is needed to capture a document. Grant it in Settings and try again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
