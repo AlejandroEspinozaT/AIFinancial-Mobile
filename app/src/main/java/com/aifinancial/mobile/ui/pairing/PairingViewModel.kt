@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.aifinancial.mobile.auth.SessionExpiryNotifier
 import com.aifinancial.mobile.core.pairing.PairingResult
 import com.aifinancial.mobile.data.repository.PairingRepository
+import com.aifinancial.mobile.sync.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,7 @@ sealed interface PairingUiState {
 @HiltViewModel
 class PairingViewModel @Inject constructor(
     private val pairingRepository: PairingRepository,
+    private val syncScheduler: SyncScheduler,
     sessionExpiryNotifier: SessionExpiryNotifier,
 ) : ViewModel() {
 
@@ -42,7 +44,14 @@ class PairingViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = PairingUiState.Pairing
             when (pairingRepository.redeem(code, deviceName)) {
-                is PairingResult.Paired -> _uiState.value = PairingUiState.Paired
+                is PairingResult.Paired -> {
+                    // Documents captured while unpaired are still QUEUED, and
+                    // the sync worker gives up without asking for a retry
+                    // when there are no credentials — so this is what sends
+                    // them now, rather than at the next capture or app start.
+                    syncScheduler.scheduleSync()
+                    _uiState.value = PairingUiState.Paired
+                }
                 PairingResult.InvalidOrExpired -> _uiState.value = PairingUiState.Error(
                     // Deliberately generic — see PairingRepository/specs/architecture/api-integration.md:
                     // this app does not guess at *why* a code failed beyond what the backend says.

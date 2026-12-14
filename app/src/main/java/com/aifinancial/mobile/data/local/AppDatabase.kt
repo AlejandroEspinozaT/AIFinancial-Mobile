@@ -3,11 +3,16 @@ package com.aifinancial.mobile.data.local
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-// exportSchema = false — this app has not shipped yet, so there's no
-// installed base whose data needs a real migration path; see
-// DatabaseModule's fallbackToDestructiveMigration for the Stage 3 schema
-// bump. Turn exportSchema on (with a schema directory) once this ships and
-// migrations start mattering for real.
+// Bumping `version` always means writing a Migration in Migrations.kt and
+// registering it in DatabaseModule, in the same change. This database is not
+// a disposable cache: `pending_documents` is the only record of documents
+// captured but not yet uploaded, and the backend has no copy to restore them
+// from. "The app hasn't shipped" is not an exception — an in-place upgrade of
+// a dev install silently wiped a real queue (found by device testing).
+//
+// exportSchema = true writes each version's schema to app/schemas/, which is
+// committed so AppDatabaseMigrationTest can build the old version and prove
+// the migration against it. Never edit or regenerate a past version's file.
 @Database(
     entities = [
         PendingDocumentEntity::class,
@@ -16,7 +21,7 @@ import androidx.room.RoomDatabase
         CacheMetadataEntity::class,
     ],
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun pendingDocumentDao(): PendingDocumentDao

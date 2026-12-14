@@ -10,6 +10,7 @@ import com.aifinancial.mobile.data.local.PendingDocumentDao
 import com.aifinancial.mobile.data.local.toDomain
 import com.aifinancial.mobile.data.local.toEntity
 import com.aifinancial.mobile.data.remote.DocumentsApi
+import com.aifinancial.mobile.pairing.AuthTokenStore
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -31,36 +32,58 @@ class DocumentSyncRepository @Inject constructor(
     private val dao: PendingDocumentDao,
     private val documentsApi: DocumentsApi,
     private val cacheMetadataDao: CacheMetadataDao,
+    private val authTokenStore: AuthTokenStore,
 ) {
 
     /**
-     * Attempts every currently [PendingDocumentStatus.QUEUED] row once.
-     * Returns `true` if any row is still [PendingDocumentStatus.QUEUED]
-     * afterward (an [SyncOutcome.AmbiguousNetworkFailure] leaves it that
-     * way) — the worker uses this to ask WorkManager for a retry with
-     * backoff, since a transient failure shouldn't need a new connectivity
-     * transition to be tried again.
+     * Attempts every [PendingDocumentStatus.QUEUED] row, including rows
+     * that become QUEUED while this pass is running. The queue is re-read
+     * after each upload because nothing else would pick those rows up:
+     * [com.aifinancial.mobile.sync.SyncScheduler] drops a sync request made
+     * while one is already running.
+     *
+     * Returns `true` if any attempted row is still
+     * [PendingDocumentStatus.QUEUED] afterward (an
+     * [SyncOutcome.AmbiguousNetworkFailure] leaves it that way) — the worker
+     * uses this to ask WorkManager for a retry with backoff, since a
+     * transient failure shouldn't need a new connectivity transition to be
+     * tried again. Returns `false` with rows left QUEUED when this device
+     * has no credentials: backing off can't fix that, only pairing can, and
+     * pairing schedules its own sync.
      */
     suspend fun drainQueue(): Boolean {
-        val queued = dao.getByStatus(PendingDocumentStatus.QUEUED.name).map { it.toDomain() }
-        var anyStillQueued = false
+        // Rows this pass already tried and left QUEUED, so each gets one
+        // attempt per pass instead of spinning here. Rows that ended up
+        // FAILED are deliberately not tracked: one can only be QUEUED again
+        // because the user tapped Retry mid-pass, which is a new attempt.
+        val leftQueued = mutableSetOf<String>()
 
-        for (document in queued) {
-            val outcome = attemptUpload(document)
-            val updated = QueueStateMachine.applyOutcome(document, outcome)
+        while (true) {
+            // Checked before every upload, not just once: the backend can
+            // reject this device's session partway through a pass, which
+            // clears the stored tokens (see TokenAuthenticator and
+            // DeviceRevocationInterceptor).
+            if (!authTokenStore.isPaired()) return false
+
+            val document = dao.getByStatus(PendingDocumentStatus.QUEUED.name)
+                .firstOrNull { it.localId !in leftQueued }
+                ?.toDomain()
+                ?: break
+
+            val updated = QueueStateMachine.applyOutcome(document, attemptUpload(document))
             dao.update(updated.toEntity())
             if (updated.status == PendingDocumentStatus.QUEUED) {
-                anyStillQueued = true
+                leftQueued += updated.localId
             }
         }
 
-        // Recorded unconditionally, even when the queue was empty: Stage 4's
-        // Settings screen shows this as "last synced" for the whole app, and
-        // a pass that confirmed there was nothing pending is still a real,
-        // just-happened sync attempt, not a no-op worth hiding.
+        // Recorded even when the queue was empty: Stage 4's Settings screen
+        // shows this as "last synced" for the whole app, and a pass that
+        // confirmed there was nothing pending is still a real, just-happened
+        // sync attempt, not a no-op worth hiding.
         cacheMetadataDao.upsert(CacheMetadataEntity(DOCUMENTS_CACHE_KEY, Instant.now().toEpochMilli()))
 
-        return anyStillQueued
+        return leftQueued.isNotEmpty()
     }
 
     /**
@@ -99,6 +122,11 @@ class DocumentSyncRepository @Inject constructor(
                     SyncOutcome.Uploaded(remoteDocumentId = body.id)
                 }
 
+                // Also 4xx, but about the session or the moment, not this
+                // document: the same upload can succeed later, unchanged.
+                response.code() in RETRYABLE_CLIENT_ERRORS ->
+                    SyncOutcome.AmbiguousNetworkFailure
+
                 response.code() in 400..499 ->
                     SyncOutcome.Rejected("Upload rejected by server (HTTP ${response.code()})")
 
@@ -115,5 +143,10 @@ class DocumentSyncRepository @Inject constructor(
 
     private companion object {
         const val DOCUMENTS_CACHE_KEY = "documents"
+
+        // Unauthorized, Forbidden, Request Timeout, Too Many Requests.
+        // Marking a document FAILED for these made the user retry every
+        // queued photo by hand after an expired session or a busy server.
+        val RETRYABLE_CLIENT_ERRORS = setOf(401, 403, 408, 429)
     }
 }

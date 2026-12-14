@@ -46,13 +46,18 @@ sites:
 3. On success: persist the **new** access + refresh token (the backend
    rotates on every use — the old refresh token is now dead, per that
    repo's `RefreshTokenCommandHandler`) and retry the original request once.
+   Refreshes are serialized: if another request already renewed the token,
+   the waiting one retries with that token instead of spending the old
+   refresh token a second time.
 4. On failure (device revoked, refresh token itself expired/already
    rotated): clear local tokens and force re-pairing. This is the expected,
    correct behavior if a supervisor/account owner revoked this device from
    the web app's Settings page — the next request after that revocation is
    where this app finds out, by design (Stage 19's revocation is enforced
    live, per-request, on the backend; this app has no way to know sooner,
-   and must not try to cache or predict revocation state itself).
+   and must not try to cache or predict revocation state itself). A 408,
+   429 or 5xx is *not* such a failure: the server said nothing about the
+   token, so the tokens are kept and the next request tries again.
 
 ## Idempotency on upload
 

@@ -7,7 +7,9 @@ package com.aifinancial.mobile.core.queue
  * process dies mid-request, a timeout with no response body). Collapsing
  * that case into [Rejected] would mark a possibly-successful upload as
  * failed; collapsing it into [Uploaded] would be worse — claiming success
- * never confirmed. See specs/phases/stage-2-background-sync.md's
+ * never confirmed. It also covers a response that says nothing about the
+ * document itself (an expired session, a rate limit): either way the document
+ * stays queued and is tried again later. See specs/phases/stage-2-background-sync.md's
  * idempotency requirement.
  */
 sealed interface SyncOutcome {
