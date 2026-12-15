@@ -31,10 +31,13 @@ offline write path.
       repository, none in the worker, mirroring the backend's own
       controllers-stay-thin rule. `sync/SyncScheduler.kt` enqueues it as
       network-constrained unique work (`enqueueUniqueWork` +
-      `ExistingWorkPolicy.KEEP`) from three places: right after a successful
-      capture, after a manual retry, and once at app startup
+      `ExistingWorkPolicy.KEEP`) from four places: right after a successful
+      capture, after a manual retry, after a successful pairing (documents
+      captured while unpaired), and once at app startup
       (`AiFinancialApp.onCreate`) to catch anything left over from a
-      previous process. This single mechanism covers both triggers the
+      previous process. `KEEP` drops a request made while a sync already
+      exists, which is only safe because a running pass re-reads the queue
+      after every upload (see queue draining below). This single mechanism covers both triggers the
       checklist originally asked for as if they needed separate code: if
       connectivity is already present it runs immediately; if not, the
       enqueued request (which WorkManager persists across process death)
@@ -44,13 +47,20 @@ offline write path.
       For each `QUEUED` row: a 2xx response (200 *or* 202 — the backend
       returns 200 for its own duplicate-hash short-circuit, 202 for a fresh
       upload; both are `Uploaded` here) → `UPLOADED` with the server's
-      document id; a 4xx → a definite `Rejected` (`FAILED`, user-retryable);
-      a 5xx, an `IOException`, or a 2xx with no parseable body → never
-      guessed as success — `AmbiguousNetworkFailure`, leaves the row
-      `QUEUED` for the next pass. The worker returns `Result.retry()`
-      whenever any row is still `QUEUED` after a pass, so a transient 5xx
-      gets WorkManager's own backoff retry without waiting for a fresh
-      connectivity transition.
+      document id; a 4xx about the document itself (e.g. 400, 413) → a
+      definite `Rejected` (`FAILED`, user-retryable); a 401/403/408/429
+      (about the session or the moment, not the document), a 5xx, an
+      `IOException`, or a 2xx with no parseable body → never guessed as
+      success — `AmbiguousNetworkFailure`, leaves the row `QUEUED` for the
+      next pass. Each row is attempted at most once per pass unless the
+      user retries it, and the queue is re-read after every upload so rows
+      that arrive mid-pass go out in that same pass. The worker returns
+      `Result.retry()` when an attempted row is still `QUEUED` after a
+      pass, so a transient 5xx gets WorkManager's own backoff retry without
+      waiting for a fresh connectivity transition. With no stored access
+      token (unpaired, or the session was rejected mid-pass) nothing is
+      uploaded, rows stay `QUEUED`, and no retry is requested: only pairing
+      can fix that, and it schedules its own sync.
 - [x] **Idempotency**: every upload attempt sends
       `Idempotency-Key: <PendingDocument.localId>` (`DocumentsApi.upload`).
       This turned out to be a *more* precise mechanism than the spec doc
@@ -69,31 +79,80 @@ offline write path.
       also calls `SyncScheduler.scheduleSync()`, so the re-enqueued row is
       actually attempted again promptly instead of waiting for an unrelated
       trigger.
-- [x] **Tests**: `DocumentSyncRepositoryTest` (8 cases: success incl. the
-      Idempotency-Key header, a 4xx rejection, a 5xx and an `IOException`
-      both treated as ambiguous — never guessed — a missing local file, and
-      `drainQueue`'s persistence + retry-signal behavior) and
-      `TokenAuthenticatorTest` (4 cases: successful refresh retries with the
-      new token, a rejected refresh clears tokens and notifies expiry, no
-      stored refresh token means no attempt, and the one-retry-only guard).
+- [x] **Tests**: `DocumentSyncRepositoryTest` (success incl. the
+      Idempotency-Key header, which 4xx codes are a rejection and which
+      are not, a 5xx and an `IOException` both treated as ambiguous — never
+      guessed — a missing local file, and `drainQueue`'s persistence,
+      retry signal, mid-pass arrivals and no-credentials behavior) and
+      `TokenAuthenticatorTest` (successful refresh retries with the new
+      token, concurrent 401s refresh only once, a rejected refresh clears
+      tokens and notifies expiry, a network failure keeps them, no stored
+      refresh token means no attempt, and the one-retry-only guard).
       Both run in CI (`testDebugUnitTest`), not this sandbox, which still
       cannot build `:app` at all (see `CLAUDE.md`). `offline-review`'s
       "accumulate several queued items offline, then restore connectivity"
-      scenario is **not yet re-run on a real device/emulator** — this
-      remains a genuinely pending, human/device-level item (see Docs below),
-      not something this sandbox can do or claim.
+      scenario was run on an emulator; see "Device verification findings"
+      below.
+
+## Device verification findings
+
+Running the app on an emulator (`Medium_Phone_API_37.0`) against the real
+local backend, with a small fault-injecting proxy in between, found five
+bugs that unit tests against fakes had not. All five are fixed, covered by
+tests, and the scenarios were re-run on the emulator with the fixes in.
+
+1. **An app upgrade deleted the offline queue.** Upgrading an install on
+   database v1 with 6 `QUEUED` rows left 0 rows, because `DatabaseModule`
+   used `fallbackToDestructiveMigration()`. Fixed with a real
+   `MIGRATION_1_2` (`data/local/Migrations.kt`) and no destructive
+   fallback: a missing migration now crashes instead of losing data.
+   Schemas are exported to `app/schemas/` and committed.
+   `AppDatabaseMigrationTest` is instrumented, so it needs a
+   device/emulator; CI does not run it.
+2. **Session and rate-limit errors permanently failed documents.** Every
+   4xx counted as a rejection, so an expired session (401) or the backend's
+   rate limiter (429) turned each queued photo `FAILED` until it was
+   retried by hand. 401/403/408/429 now leave the row `QUEUED`, uploads
+   stop while there are no credentials, and a successful pairing schedules
+   a sync. Documents an older build already marked `FAILED` this way still
+   need a manual retry.
+3. **A document captured during a sync pass stayed `QUEUED`.** The pass read
+   the queue once at the start, while `KEEP` dropped the sync request made
+   by the new capture. `drainQueue` now re-reads the queue after every
+   upload.
+4. **Two workers could spend the same refresh token** (seen on device as two
+   simultaneous refresh calls; the resulting forced re-pairing was not
+   reproduced). The backend's refresh token is single-use, so the second
+   call could be rejected and force re-pairing for no reason.
+   `TokenAuthenticator` now serializes refreshes and reuses a token that
+   another request already renewed.
+5. **One 5xx or 429 while refreshing unpaired the device.** Any non-2xx from
+   `POST /api/auth/refresh` cleared the tokens and showed "This device was
+   removed from your account". 408/429/5xx now keep them, like a network
+   failure; only a real rejection forces re-pairing.
+
+Scenarios run on the emulator, all passing with the fixes:
+
+- Several captures in airplane mode, then reconnecting with the app in the
+  background, and again with its process killed: all uploaded, once each.
+- Response lost after the server accepted the upload, and an upload slower
+  than the client timeout: retried, no duplicate on the backend.
+- 503 and 429 on upload, 503 on refresh: row stays `QUEUED`, then uploads.
+- Expired access token with the document and read-cache workers running at
+  once: one refresh call.
+- Device revoked with a document queued: the row stays `QUEUED` and uploads
+  by itself after re-pairing.
+- In-place upgrade from database v1 with 6 queued documents: all 6 kept and
+  uploaded. `AppDatabaseMigrationTest` passes on the emulator.
+
+Known limits: a sync already waiting out a long backoff is not brought
+forward by a new capture (`KEEP`), and a row inserted in the instant between
+the last queue read and the worker finishing waits for the next trigger.
 
 **Deliverable:** capture several documents in airplane mode, restore
 connectivity, and watch all of them transition from `QUEUED` to `UPLOADED`
 without opening the app — and confirm in the AIFinancial web app that they
 actually arrived, exactly once each.
 
-**Status: code-complete, CI-green, not yet device-verified.** Everything
-this sandbox can check (compiles, lints, unit tests — including the
-queue-draining and token-refresh logic against fakes) is verified in CI on
-this stage's PR. The actual end-to-end device scenario this stage exists to
-prove — airplane mode, capture several, restore connectivity, watch them
-all become `UPLOADED` with no duplicates against the real backend — needs a
-real device/emulator and is **explicitly pending**, the same category of
-work (not this sandbox's to do or to claim done) that PRs #2–#4 covered for
-Stage 1.
+**Status: done, device-verified on an emulator** (not on a physical phone).
+See "Device verification findings" above for what was run and what it found.

@@ -30,11 +30,13 @@ class SyncScheduler @Inject constructor(@ApplicationContext private val context:
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
             .build()
 
-        // KEEP, not REPLACE: if a sync is already enqueued (running, or
-        // waiting on connectivity/backoff), it will drain whatever is
-        // QUEUED at the time it actually runs — including rows captured
-        // after it was scheduled — so replacing it would only discard retry
-        // backoff state for no benefit.
+        // KEEP, not REPLACE: one sync at a time is enough, and replacing it
+        // would cancel an upload in flight or discard retry backoff state.
+        // KEEP drops this request outright if a sync already exists, so it is
+        // only safe because that existing sync picks the new row up itself:
+        // one still waiting (on connectivity/backoff) reads the queue when it
+        // starts, and one already running re-reads it after every upload —
+        // see DocumentSyncRepository.drainQueue, which must keep doing that.
         WorkManager.getInstance(context)
             .enqueueUniqueWork(SYNC_WORK_NAME, ExistingWorkPolicy.KEEP, request)
     }

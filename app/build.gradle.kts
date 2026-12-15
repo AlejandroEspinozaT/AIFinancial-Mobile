@@ -53,6 +53,27 @@ android {
         compose = true
         buildConfig = true
     }
+
+    // mockk-android pulls in several JUnit 5 jars that each ship these same
+    // files, which otherwise fails packaging of the androidTest APK.
+    packaging {
+        resources {
+            pickFirsts += setOf("META-INF/LICENSE.md", "META-INF/LICENSE-notice.md")
+        }
+    }
+
+    // MigrationTestHelper reads the exported Room schemas as test assets —
+    // see AppDatabaseMigrationTest.
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+}
+
+// The exported schema JSON is committed, not a build artifact: it is the
+// record of what each shipped version looked like, and so the only thing a
+// migration can be tested against (see AppDatabase's comment).
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -106,4 +127,6 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.ui.test.junit4)
     androidTestImplementation(libs.mockk.android)
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.truth)
 }

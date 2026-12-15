@@ -14,8 +14,10 @@ connection.
       transactions; id, category, limit, spent, percent, exceeded for
       budgets), not a full replica. `CacheMetadataEntity.kt` records one
       "last successfully refreshed" timestamp per cache. `AppDatabase`
-      bumped to version 2 with `fallbackToDestructiveMigration()` — this app
-      hasn't shipped, so a real migration path isn't needed yet.
+      bumped to version 2. This originally used
+      `fallbackToDestructiveMigration()`, which wiped Stage 1's offline
+      queue on upgrade; it is now a real `MIGRATION_1_2` — see Stage 2's
+      "Device verification findings".
 - [x] **Refresh-on-connectivity**: `sync/ReadCacheSyncWorker.kt`, a thin
       `@HiltWorker` wrapping `TransactionsCacheRepository.refresh()` and
       `BudgetsCacheRepository.refresh()`. `sync/ReadCacheSyncScheduler.kt`
