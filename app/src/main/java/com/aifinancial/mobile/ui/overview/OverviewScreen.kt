@@ -110,7 +110,7 @@ private fun TransactionRow(transaction: CachedTransactionEntity) {
     ) {
         Text(transaction.description, style = MaterialTheme.typography.bodyMedium)
         Text(
-            "${transaction.date} · ${transaction.category} · ${transaction.amount} ${transaction.currency}",
+            "${transaction.date} · ${transaction.category} · ${"%.2f".format(transaction.amount)} ${transaction.currency}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -1,6 +1,7 @@
 package com.aifinancial.mobile.data.repository
 
 import com.aifinancial.mobile.core.pairing.PairingResult
+import com.aifinancial.mobile.data.local.ReadCacheDao
 import com.aifinancial.mobile.data.remote.DevicesApi
 import com.aifinancial.mobile.data.remote.dto.RedeemPairingCodeRequest
 import com.aifinancial.mobile.pairing.AuthTokenStore
@@ -13,6 +14,7 @@ import javax.inject.Singleton
 class PairingRepository @Inject constructor(
     private val devicesApi: DevicesApi,
     private val authTokenStore: AuthTokenStore,
+    private val readCacheDao: ReadCacheDao,
 ) {
 
     fun isPaired(): Boolean = authTokenStore.isPaired()
@@ -38,6 +40,14 @@ class PairingRepository @Inject constructor(
             return PairingResult.InvalidOrExpired
         }
         val body = response.body() ?: return PairingResult.InvalidOrExpired
+
+        // The read cache may hold another account's transactions/budgets:
+        // a revoked device only loses its tokens, not its cache, and can
+        // then be paired to a different account. Clear it on every pairing
+        // (it is fully re-fetchable) and do it before saving the new
+        // tokens, so a refresh running under the new session can't have
+        // its fresh data wiped afterwards. The capture queue is not touched.
+        readCacheDao.clearReadCache()
 
         authTokenStore.saveTokens(
             deviceId = body.deviceId,

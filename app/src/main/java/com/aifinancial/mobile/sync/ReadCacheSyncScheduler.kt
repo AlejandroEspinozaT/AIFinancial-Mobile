@@ -26,12 +26,21 @@ class ReadCacheSyncScheduler @Inject constructor(@ApplicationContext private val
 
     private val networkConstraint = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    fun scheduleImmediate() {
+    /**
+     * [replacePending] = `true` is for right after pairing: an immediate
+     * refresh enqueued before that (e.g. by Overview, under a session that
+     * was then revoked) keeps failing without credentials and can be sitting
+     * in WorkManager's exponential backoff for a long time. With `KEEP` the
+     * new request would be dropped and the new account's cache would wait
+     * for that backoff; `REPLACE` runs it as soon as there is a network.
+     */
+    fun scheduleImmediate(replacePending: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<ReadCacheSyncWorker>()
             .setConstraints(networkConstraint)
             .build()
+        val policy = if (replacePending) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         WorkManager.getInstance(context)
-            .enqueueUniqueWork(IMMEDIATE_WORK_NAME, ExistingWorkPolicy.KEEP, request)
+            .enqueueUniqueWork(IMMEDIATE_WORK_NAME, policy, request)
     }
 
     fun schedulePeriodic() {

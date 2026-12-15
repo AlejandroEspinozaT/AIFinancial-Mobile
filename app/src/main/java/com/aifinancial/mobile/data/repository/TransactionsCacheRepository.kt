@@ -3,6 +3,7 @@ package com.aifinancial.mobile.data.repository
 import com.aifinancial.mobile.data.local.CacheMetadataDao
 import com.aifinancial.mobile.data.local.CacheMetadataEntity
 import com.aifinancial.mobile.data.local.CachedTransactionEntity
+import com.aifinancial.mobile.data.local.ReadCacheDao
 import com.aifinancial.mobile.data.local.TransactionsDao
 import com.aifinancial.mobile.data.remote.TransactionsApi
 import com.aifinancial.mobile.data.remote.dto.TransactionDto
@@ -64,7 +65,7 @@ class TransactionsCacheRepository @Inject constructor(
     )
 
     private companion object {
-        const val CACHE_KEY = "transactions"
+        const val CACHE_KEY = ReadCacheDao.TRANSACTIONS_CACHE_KEY
         const val FIRST_PAGE = 1
 
         // A "simple list/summary view" per the spec, not a full paginated
