@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.aifinancial.mobile.auth.SessionExpiryNotifier
 import com.aifinancial.mobile.core.pairing.PairingResult
 import com.aifinancial.mobile.data.repository.PairingRepository
+import com.aifinancial.mobile.sync.ReadCacheSyncScheduler
 import com.aifinancial.mobile.sync.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -24,6 +25,7 @@ sealed interface PairingUiState {
 class PairingViewModel @Inject constructor(
     private val pairingRepository: PairingRepository,
     private val syncScheduler: SyncScheduler,
+    private val readCacheSyncScheduler: ReadCacheSyncScheduler,
     sessionExpiryNotifier: SessionExpiryNotifier,
 ) : ViewModel() {
 
@@ -50,6 +52,11 @@ class PairingViewModel @Inject constructor(
                     // when there are no credentials — so this is what sends
                     // them now, rather than at the next capture or app start.
                     syncScheduler.scheduleSync()
+                    // PairingRepository just emptied the read cache; fill it
+                    // with the new account's data while the device is still
+                    // online, even if Overview is never opened before the
+                    // user goes offline.
+                    readCacheSyncScheduler.scheduleImmediate(replacePending = true)
                     _uiState.value = PairingUiState.Paired
                 }
                 PairingResult.InvalidOrExpired -> _uiState.value = PairingUiState.Error(

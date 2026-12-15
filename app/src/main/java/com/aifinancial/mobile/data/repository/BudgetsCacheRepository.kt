@@ -4,6 +4,7 @@ import com.aifinancial.mobile.data.local.BudgetsDao
 import com.aifinancial.mobile.data.local.CacheMetadataDao
 import com.aifinancial.mobile.data.local.CacheMetadataEntity
 import com.aifinancial.mobile.data.local.CachedBudgetEntity
+import com.aifinancial.mobile.data.local.ReadCacheDao
 import com.aifinancial.mobile.data.remote.BudgetsApi
 import com.aifinancial.mobile.data.remote.dto.BudgetDto
 import java.io.IOException
@@ -50,6 +51,6 @@ class BudgetsCacheRepository @Inject constructor(
     )
 
     private companion object {
-        const val CACHE_KEY = "budgets"
+        const val CACHE_KEY = ReadCacheDao.BUDGETS_CACHE_KEY
     }
 }

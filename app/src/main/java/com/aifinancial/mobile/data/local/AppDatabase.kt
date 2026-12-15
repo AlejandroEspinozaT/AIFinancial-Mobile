@@ -28,4 +28,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun transactionsDao(): TransactionsDao
     abstract fun budgetsDao(): BudgetsDao
     abstract fun cacheMetadataDao(): CacheMetadataDao
+    abstract fun readCacheDao(): ReadCacheDao
 }

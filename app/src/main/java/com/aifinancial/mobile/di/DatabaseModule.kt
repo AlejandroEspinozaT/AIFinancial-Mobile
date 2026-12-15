@@ -7,6 +7,7 @@ import com.aifinancial.mobile.data.local.BudgetsDao
 import com.aifinancial.mobile.data.local.CacheMetadataDao
 import com.aifinancial.mobile.data.local.MIGRATION_1_2
 import com.aifinancial.mobile.data.local.PendingDocumentDao
+import com.aifinancial.mobile.data.local.ReadCacheDao
 import com.aifinancial.mobile.data.local.TransactionsDao
 import dagger.Module
 import dagger.Provides
@@ -46,4 +47,8 @@ object DatabaseModule {
     @Provides
     fun provideCacheMetadataDao(database: AppDatabase): CacheMetadataDao =
         database.cacheMetadataDao()
+
+    @Provides
+    fun provideReadCacheDao(database: AppDatabase): ReadCacheDao =
+        database.readCacheDao()
 }
